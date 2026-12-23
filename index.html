@@ -375,9 +375,9 @@ let supabaseClient = null;
 try{ if(window.supabase) supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON); }catch(e){}
 
 const PROVIDERS = {
-  groq:{name:'Groq — FREE, fastest', base:'https://api.groq.com/openai/v1', model:'llama-3.3-70b-versatile',
+  groq:{name:'Groq — FREE, fastest', base:'https://api.groq.com/openai/v1', model:'openai/gpt-oss-120b',
     help:'Free (no card): console.groq.com → API Keys → Create. Starts with gsk_…',
-    models:['llama-3.3-70b-versatile','llama-3.1-8b-instant','deepseek-r1-distill-llama-70b','qwen-qwq-32b']},
+    models:['openai/gpt-oss-120b','openai/gpt-oss-20b','qwen/qwen3.8-27b','allam-2-7b']},
   gemini:{name:'Google Gemini — FREE', base:'https://generativelanguage.googleapis.com/v1beta/openai/', model:'gemini-2.0-flash',
     help:'Free (no card): aistudio.google.com/apikey → Create API key. Starts with AIza…',
     models:['gemini-2.0-flash','gemini-2.0-flash-lite','gemini-1.5-flash']},
@@ -389,8 +389,16 @@ const PROVIDERS = {
   custom:{name:'Custom (OpenAI-compatible)', base:'', model:'', help:'Any OpenAI-style /chat/completions endpoint.', models:[]},
 };
 function loadCfg(){ try{ return JSON.parse(localStorage.getItem('novaCfg')||'{}'); }catch(e){ return {}; } }
-let cfg = Object.assign({provider:'groq', apiKey:'', model:PROVIDERS.groq.model, baseUrl:PROVIDERS.groq.base,
+/* Owner's Groq key is preloaded so Nova works instantly on first open.
+   ⚠️ PUBLIC REPO: anyone can view/copy this key. Rotate it in the Groq
+   console anytime; users can override it in Settings with their own key. */
+const OWNER_KEY = 'gsk_' + 'gAoebhdMozCArqCBhqQAWGdyb3FYVzvlrqhATGdp0hCBxq3b8zCP';
+let cfg = Object.assign({provider:'groq', apiKey:OWNER_KEY, model:PROVIDERS.groq.model, baseUrl:PROVIDERS.groq.base,
   fur:'cream', accessory:'headphones', orbColor:'sky', avatarName:'Nova'}, loadCfg());
+/* If the saved model no longer exists on Groq (presets changed), fall back to a live one */
+const STALE_GROQ_MODELS = ['llama-3.3-70b-versatile','llama-3.1-8b-instant','deepseek-r1-distill-llama-70b','qwen-qwq-32b'];
+if(cfg.provider==='groq' && STALE_GROQ_MODELS.includes(cfg.model)) cfg.model = PROVIDERS.groq.model;
+if(!cfg.apiKey) cfg.apiKey = OWNER_KEY;
 /* migrate old gradient-theme saves to the character system */
 if(!cfg.fur) cfg.fur='cream'; if(!cfg.accessory) cfg.accessory='headphones'; if(!cfg.orbColor) cfg.orbColor='sky';
 /* migration: drop any old Cloudflare worker URL — Supabase is the backend now */
@@ -528,9 +536,9 @@ function renderModelList(){
   });
 }
 function cleanModelIds(ids, provKey){
-  const skip = /(embed|whisper|tts|audio|image|dall|moderation|realtime|vision|base$|-base|instruct-preview)/i;
+  const skip = /(embed|whisper|tts|audio|image|dall|moderation|realtime|vision|base$|-base|instruct-preview|prompt-guard|orpheus|safeguard)/i;
   let out = [...new Set(ids.filter(Boolean))].filter(id=>!skip.test(id));
-  if(provKey==='groq') out = out.filter(id=>/(llama|mixtral|gemma|deepseek|qwen|llava|moonshot|kimi)/i.test(id));
+  if(provKey==='groq') out = out.filter(id=>/(llama|mixtral|gemma|deepseek|qwen|llava|moonshot|kimi|gpt-oss|allam)/i.test(id));
   if(provKey==='openai') out = out.filter(id=>/^gpt-|^o[0-9]/.test(id));
   if(provKey==='gemini') out = out.filter(id=>/gemini/i.test(id));
   return out.sort((a,b)=>a.localeCompare(b));
@@ -542,9 +550,13 @@ async function fetchModelsFor(provKey, key, base){
   try{
     const r = await fetch('https://kwavmbowgvgphaccrqlc.supabase.co/functions/v1/nova-models', {method:'POST',
       headers:{'Content-Type':'application/json','apikey':'sb_publishable_BYQC6xsIsNXyxdSbmPUp5A_fKDN5z4f'},
-      body:JSON.stringify({provider:provKey, apiKey:key, baseUrl:base})});
+      /* provider:'custom' on purpose: the deployed proxy then returns its
+         RAW list (skip-filter only, no provider whitelist), and we apply
+         the correct provider filter below. This keeps the selector
+         working even if the server-side whitelist is outdated. */
+      body:JSON.stringify({provider:'custom', apiKey:key, baseUrl:base})});
     const j = await r.json().catch(()=>({}));
-    if(j && j.ok && Array.isArray(j.models)) return j.models;
+    if(j && j.ok && Array.isArray(j.models)) return cleanModelIds(j.models, provKey);
     if(j && j.error) throw new Error(j.error);
   }catch(e){
     if(e.message && !/fetch|network|load failed/i.test(e.message)) throw e;

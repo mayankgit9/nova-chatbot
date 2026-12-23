@@ -31,9 +31,9 @@ const DEFAULT_BASE: Record<string, string> = {
 };
 
 function clean(ids: string[], prov: string): string[] {
-  const skip = /(embed|whisper|tts|audio|image|dall|moderation|realtime|vision|base$|-base)/i;
+  const skip = /(embed|whisper|tts|audio|image|dall|moderation|realtime|vision|base$|-base|prompt-guard|orpheus|safeguard)/i;
   let out = [...new Set(ids.filter(Boolean))].filter((i) => !skip.test(i));
-  if (prov === "groq") out = out.filter((i) => /(llama|mixtral|gemma|deepseek|qwen|llava|moonshot|kimi)/i.test(i));
+  if (prov === "groq") out = out.filter((i) => /(llama|mixtral|gemma|deepseek|qwen|llava|moonshot|kimi|gpt-oss|allam)/i.test(i));
   if (prov === "openai") out = out.filter((i) => /^gpt-|^o[0-9]/.test(i));
   if (prov === "gemini") out = out.filter((i) => /gemini/i.test(i));
   return out.sort((a, b) => a.localeCompare(b));
