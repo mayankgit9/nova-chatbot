@@ -204,3 +204,21 @@ Phone browser (index.html on GitHub Pages / raw file)
 
 > Note: Supabase shows `<ref>.supabase.co` on Google's consent screen unless you
 > add a custom auth domain + brand verification in Google — optional, cosmetic.
+
+---
+
+## 🆕 v3 — Real Muse-style character avatar + reliable live models
+
+- **Avatar:** replaced the gradient orb with a fluffy cream companion
+  character (hooded rounded body, tiny face, stubby arms holding a glowing
+  orb — like Meta Muse's customizable avatar). Inline SVG + CSS states:
+  idle bob/blink, thinking look-up + spinning orb, listening lean-in,
+  speaking bounce with open mouth, browsing wiggle, happy jump-wave on tap.
+  Customize (🎨): 8 fur colors, accessories (headphones / cowboy hat / bow /
+  crown — Muse-style outfits), 5 orb colors, name. Mini-buddy pfp appears in
+  the header and beside every Nova bubble.
+- **Models fixed:** new Supabase Edge Function **`nova-models`** fetches your
+  provider's model list server-side (no browser CORS/ad-blocker failures),
+  filtered to chat models. Frontend tries Supabase first, direct browser call
+  only as fallback. Verified: invalid Groq key → clean error; OpenRouter →
+  477 models returned.
