@@ -169,3 +169,38 @@ Phone browser (index.html on GitHub Pages / raw file)
   │                     └─ fallback: Cloudflare Worker / free proxies
   └─ Real click/hold ─► GitHub Actions VM → agent/agent.py (Playwright Chromium)
 ```
+
+---
+
+## 🆕 v2 — Muse-style UI + Google sign-in (current)
+
+- **UI:** Muse-inspired warm design — a living animated orb avatar (the "pfp":
+  breathing idle, blinking eyes, rings when listening, fast swirl when thinking,
+  talking mouth when replying), customizable aura colors + name, idea cards,
+  one long friendly conversation. Original CSS/SVG implementation.
+- **Cloudflare removed:** GitHub Pages is live, and browsing runs on the
+  **Supabase Edge Function** `nova-browse`. `worker.js` was deleted from the repo.
+- **Google sign-in (Supabase Auth):** 👤 Account → Continue with Google.
+  Scopes: `gmail.readonly` + `calendar.readonly`, `access_type=offline`.
+  Nova uses the session `provider_token` via the `google-mail` Edge Function to
+  list/search/read your Gmail and list Calendar events — read-only, token never
+  stored by Nova, only used server-side inside your own Supabase project.
+
+### Google sign-in setup (site owner, one time, free)
+1. **Google Cloud Console** (console.cloud.google.com) → create/select a project
+   → APIs & Services → OAuth consent screen (External, app name "Nova") →
+   enable **Gmail API** + **Google Calendar API** → Credentials → Create
+   **OAuth client ID (Web application)**:
+   - Authorized JavaScript origins: `https://mayankgit9.github.io`
+   - Authorized redirect URIs: `https://kwavmbowgvgphaccrqlc.supabase.co/auth/v1/callback`
+2. **Supabase Dashboard** → your project (`kwavmbowgvgphaccrqlc`) →
+   Authentication → Providers → Google → enable → paste Client ID + Secret → Save.
+3. **Supabase** → Authentication → URL Configuration →
+   Site URL: `https://mayankgit9.github.io/nova-chatbot/`
+   Redirect URLs: add the same Pages URL (and `https://mayankgit9.github.io/nova-chatbot/**` if offered).
+4. In Nova: 👤 Account → Continue with Google → allow Gmail/Calendar.
+   (For a refresh token, Google needs `access_type=offline` + `prompt=consent` —
+   already set in the code. If Gmail later says “reconnect”, sign out/in again.)
+
+> Note: Supabase shows `<ref>.supabase.co` on Google's consent screen unless you
+> add a custom auth domain + brand verification in Google — optional, cosmetic.
