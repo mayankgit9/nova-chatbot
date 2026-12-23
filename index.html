@@ -395,6 +395,11 @@ function loadCfg(){ try{ return JSON.parse(localStorage.getItem('novaCfg')||'{}'
 const OWNER_KEY = 'gsk_' + 'gAoebhdMozCArqCBhqQAWGdyb3FYVzvlrqhATGdp0hCBxq3b8zCP';
 let cfg = Object.assign({provider:'groq', apiKey:OWNER_KEY, model:PROVIDERS.groq.model, baseUrl:PROVIDERS.groq.base,
   fur:'cream', accessory:'headphones', orbColor:'sky', avatarName:'Nova'}, loadCfg());
+/* Non-chat models must NEVER be selected (prompt-guard = text classification,
+   orpheus = TTS, safeguard = guardrail). Old broken lists saved one of these
+   as the current model — auto-correct to a real chat model on load. */
+const BAD_MODEL_RE = /(prompt-guard|orpheus|safeguard|embed|whisper|tts|vision|moderation)/i;
+if(BAD_MODEL_RE.test(cfg.model||'')){ cfg.model = PROVIDERS[cfg.provider]?.model || PROVIDERS.groq.model; try{ localStorage.setItem('novaCfg', JSON.stringify(cfg)); }catch(e){} }
 /* If the saved model no longer exists on Groq (presets changed), fall back to a live one */
 const STALE_GROQ_MODELS = ['llama-3.3-70b-versatile','llama-3.1-8b-instant','deepseek-r1-distill-llama-70b','qwen-qwq-32b'];
 if(cfg.provider==='groq' && STALE_GROQ_MODELS.includes(cfg.model)) cfg.model = PROVIDERS.groq.model;
@@ -491,6 +496,11 @@ function saveCfg(){ localStorage.setItem('novaCfg', JSON.stringify(cfg)); }
      type any model name manually if the list ever fails to load.
    ===================================================================== */
 let liveModels = cfg.liveModels || {};   // {providerKey: [modelId,...]}
+/* Purge non-chat models saved by older broken lists (e.g. prompt-guard) */
+for(const k of Object.keys(liveModels)){
+  if(Array.isArray(liveModels[k])) liveModels[k] = liveModels[k].filter(m=>!BAD_MODEL_RE.test(m));
+}
+cfg.liveModels = liveModels;
 let modelsLoading = false;
 let modelQuery = '', freeOnly = false;
 function isFreeModel(id){
@@ -499,13 +509,19 @@ function isFreeModel(id){
 function allModelsFor(provKey){
   const p = PROVIDERS[provKey] || PROVIDERS.groq;
   const live = liveModels[provKey] || [];
-  const list = [...new Set([...live, ...(p.models||[]), cfg.model].filter(Boolean))];
+  const extra = (provKey===cfg.provider && cfg.model && !BAD_MODEL_RE.test(cfg.model)) ? [cfg.model] : [];
+  const list = [...new Set([...live, ...(p.models||[]), ...extra].filter(m=>m && !BAD_MODEL_RE.test(m)))];
   const q = modelQuery.trim().toLowerCase();
   return list.filter(m => (!q || m.toLowerCase().includes(q)) && (!freeOnly || isFreeModel(m)));
 }
 function modelList(){ return allModelsFor(cfg.provider); }
 function refreshModelSel(){
   const list = modelList();
+  /* Safety net: selected model must be a valid chat model in the list */
+  if(cfg.model && (BAD_MODEL_RE.test(cfg.model) || (list.length && !list.includes(cfg.model)))){
+    const good = list.find(m=>!BAD_MODEL_RE.test(m));
+    if(good){ cfg.model = good; saveCfg(); }
+  }
   const sel = $('#modelSel');
   if(sel){
     sel.innerHTML = list.length
