@@ -119,9 +119,9 @@
     </div>
     <div class="field"><label>3 · Model</label><input id="modelInput" placeholder="llama-3.3-70b-versatile">
       <div class="hint">Leave the default for your provider, or type any model name that provider supports.</div></div>
-    <div class="field"><label>4 · Browsing backend (optional, better browsing)</label>
-      <input id="workerUrl" placeholder="https://your-worker.workers.dev (optional)">
-      <div class="hint">Default free proxies work okay. For reliable browsing, deploy the free <b>worker.js</b> from this repo to Cloudflare Workers (100,000 free requests/day, no card) and paste its URL here. See README step 6.</div></div>
+    <div class="field"><label>4 · Browsing backend</label>
+      <input id="workerUrl" placeholder="https://kwavmbowgvgphaccrqlc.supabase.co/functions/v1/nova-browse">
+      <div class="hint">Default: your <b>Supabase Edge Function</b> (already deployed, free). You can also paste a Cloudflare Worker URL (<b>worker.js</b> in this repo) to override it. Leave as-is for normal use — browsing works out of the box. Free public proxies are the fallback.</div></div>
     <div class="field"><label>Custom API base URL (only if you picked Custom)</label>
       <input id="baseUrl" placeholder="https://api.openai.com/v1"></div>
     <button class="primary" id="saveBtn">Save settings</button>
@@ -165,7 +165,9 @@ let cfg = loadCfg();
 function loadCfg(){
   try{ return JSON.parse(localStorage.getItem('novaCfg')||'{}'); }catch(e){ return {}; }
 }
-cfg = Object.assign({provider:'groq', apiKey:'', model:PROVIDERS.groq.model, baseUrl:PROVIDERS.groq.base, workerUrl:''}, cfg);
+const DEFAULT_BROWSE_URL = 'https://kwavmbowgvgphaccrqlc.supabase.co/functions/v1/nova-browse';
+cfg = Object.assign({provider:'groq', apiKey:'', model:PROVIDERS.groq.model, baseUrl:PROVIDERS.groq.base, workerUrl:DEFAULT_BROWSE_URL}, cfg);
+if(!cfg.workerUrl) cfg.workerUrl = DEFAULT_BROWSE_URL;
 let messages = []; // {role, content}
 let busy = false;
 
@@ -254,12 +256,18 @@ const PROXIES = [
   u => 'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u),
 ];
 async function fetchRaw(url){
-  if(cfg.workerUrl){
-    const r = await fetch(cfg.workerUrl.replace(/\/+$/,'')+'/?url='+encodeURIComponent(url));
-    if(!r.ok) throw new Error('Worker HTTP '+r.status);
-    return await r.text();
-  }
+  const backends = [];
+  const custom = (cfg.workerUrl||'').replace(/\/+$/,'');
+  if(custom) backends.push(custom);
+  if(DEFAULT_BROWSE_URL && DEFAULT_BROWSE_URL!==custom) backends.push(DEFAULT_BROWSE_URL);
   let lastErr;
+  for(const b of backends){
+    try{
+      const r = await fetch(b+'/?url='+encodeURIComponent(url));
+      if(r.ok) return await r.text();
+      lastErr = new Error('Browse backend HTTP '+r.status);
+    }catch(e){ lastErr = e; }
+  }
   for(const p of PROXIES){
     try{ const r=await fetch(p(url)); if(r.ok) return await r.text(); lastErr=new Error('HTTP '+r.status); }
     catch(e){ lastErr=e; }

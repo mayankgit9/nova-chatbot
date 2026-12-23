@@ -141,3 +141,31 @@ GitHub gives ~2,000 free Action minutes/month on public repos — plenty.
 - **Page is blank on GitHub Pages** → Wait 1–2 min after enabling Pages; hard-refresh.
 
 Made for phone-only builders. ₹0, no PC, no card. 🧑‍💻📱
+
+---
+
+## ✅ Supabase setup (already deployed for mayankgit9)
+
+This repo's chatbot is pre-wired to a **Supabase Edge Function** browsing backend:
+
+- **Function:** `nova-browse` on project `kwavmbowgvgphaccrqlc` (ap-south-1, Mumbai)
+- **URL:** `https://kwavmbowgvgphaccrqlc.supabase.co/functions/v1/nova-browse?url=<encoded-url>`
+- **Source:** `supabase/functions/nova-browse/index.ts` (Deno) — same logic as `worker.js`
+- **Auth:** `verify_jwt: false` (public, CORS `*`) so the phone chatbot can call it without a Supabase key
+- **Verified live:** health check + fetching `https://example.com` returns HTTP 200
+
+Redeploy anytime: `supabase functions deploy nova-browse --no-verify-jwt`
+or via MCP `deploy_edge_function` with `verify_jwt:false`.
+
+Cloudflare alternative: deploy `worker.js` to Cloudflare Workers and paste its
+URL into Nova → Settings → Browsing backend to override the Supabase default.
+
+### Architecture (final, all free)
+
+```
+Phone browser (index.html on GitHub Pages / raw file)
+  ├─ Chat brain ──────► Groq / Gemini free API (your key, on-device only)
+  ├─ Search + pages ──► Supabase Edge Function nova-browse (server-side fetch, no CORS)
+  │                     └─ fallback: Cloudflare Worker / free proxies
+  └─ Real click/hold ─► GitHub Actions VM → agent/agent.py (Playwright Chromium)
+```
