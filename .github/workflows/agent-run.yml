@@ -1,0 +1,53 @@
+name: Run Nova browsing agent (free GitHub VM)
+
+# GitHub gives free VMs (with their own RAM/CPU) — perfect for running the
+# Playwright click/hold agent without any PC of your own.
+# This workflow is MANUAL: Actions tab -> "Run Nova browsing agent" -> type your goal.
+# Your API key is never stored in the repo: add it once under
+# Repo -> Settings -> Secrets and variables -> Actions -> New secret: LLM_API_KEY
+
+on:
+  workflow_dispatch:
+    inputs:
+      goal:
+        description: "What should the agent do? e.g. Search for cheap flights Delhi to Goa under 6000"
+        required: true
+        type: string
+      steps:
+        description: "Max steps"
+        required: false
+        default: "20"
+        type: string
+
+jobs:
+  browse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install agent + Chromium
+        run: |
+          pip install playwright openai
+          playwright install --with-deps chromium
+
+      - name: Run autonomous browsing agent
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_MODEL: llama-3.3-70b-versatile
+        run: python agent/agent.py "${{ inputs.goal }}" --steps "${{ inputs.steps }}"
+
+      - name: Upload result + screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-agent-result
+          path: |
+            agent_result.txt
+          retention-days: 7
