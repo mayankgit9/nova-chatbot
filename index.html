@@ -245,7 +245,12 @@
     <div class="warn">🔒 Your API key is stored <b>only in this browser on this device</b>. It's sent only to the provider you pick. Never share it.</div>
     <div class="field"><label>1 · AI provider (free first)</label><div class="preset" id="presetList"></div></div>
     <div class="field"><label>2 · API key</label><input id="apiKey" type="password" placeholder="gsk_… / AIza… / sk-…" autocomplete="off"><div class="hint" id="keyHelp"></div></div>
-    <div class="field"><label>3 · Model</label><input id="modelInput"><div class="hint">Default for your provider is fine.</div></div>
+    <div class="field"><label>3 · Model <span id="modelCount" style="color:var(--muted);font-weight:400"></span></label>
+      <div class="row2">
+        <select id="modelInput"><option value="">— save your key to load models —</option></select>
+        <button class="ghost" id="refreshModelsBtn" type="button" style="flex:0 0 130px">⟳ Load models</button>
+      </div>
+      <div class="hint" id="modelHint">After you paste + save your API key, Nova automatically loads <b>all models your key can use</b> from the provider. The same list appears in the Model selector under the chat box. No key yet? Preset defaults are shown.</div></div>
     <div class="field"><label>Custom base URL (only for Custom provider)</label><input id="baseUrl" placeholder="https://api.openai.com/v1"></div>
     <button class="primary" id="saveBtn">Save settings</button>
     <div style="height:8px"></div>
@@ -312,9 +317,78 @@ function setOrb(state, text){
 }
 function provider(){ return PROVIDERS[cfg.provider] || PROVIDERS.groq; }
 function baseUrl(){ return (cfg.provider==='custom' ? (cfg.baseUrl||'') : provider().base).replace(/\/+$/,''); }
+/* Live models fetched with YOUR key from the provider's /models endpoint.
+   Cached per provider+base in cfg.liveModels so reloads are instant. */
+let liveModels = cfg.liveModels || {};   // {providerKey: [modelId,...]}
+let modelsLoading = false;
+function modelList(){
+  const live = liveModels[cfg.provider] || [];
+  const presets = provider().models || [];
+  return [...new Set([...live, ...presets, cfg.model].filter(Boolean))];
+}
 function refreshModelSel(){
-  const list = [...new Set([...(provider().models||[]), cfg.model].filter(Boolean))];
-  $('#modelSel').innerHTML = list.map(m=>`<option ${m===cfg.model?'selected':''}>${m}</option>`).join('');
+  const list = modelList();
+  const opts = list.map(m=>`<option value="${escapeHtml(m)}" ${m===cfg.model?'selected':''}>${escapeHtml(m)}</option>`).join('');
+  const sel = $('#modelSel'); if(sel) sel.innerHTML = opts;
+  const inp = $('#modelInput');
+  if(inp){
+    if(inp.tagName==='SELECT'){ inp.innerHTML = opts || '<option value="">— no models —</option>'; }
+    else inp.value = cfg.model;
+  }
+  const c = $('#modelCount');
+  if(c) c.textContent = cfg.apiKey ? `· ${list.length} available with your key` : '';
+}
+function cleanModelIds(ids, provKey){
+  const skip = /(embed|whisper|tts|audio|image|dall|moderation|realtime|vision|base$|-base|instruct-preview)/i;
+  let out = [...new Set(ids.filter(Boolean))].filter(id=>!skip.test(id));
+  if(provKey==='groq') out = out.filter(id=>/(llama|mixtral|gemma|deepseek|qwen|llava)/i.test(id));
+  if(provKey==='openai') out = out.filter(id=>/^gpt-|^o[0-9]/.test(id));
+  if(provKey==='gemini') out = out.filter(id=>/gemini/i.test(id));
+  return out.sort((a,b)=>a.localeCompare(b));
+}
+async function fetchModelsFor(provKey, key, base){
+  provKey = provKey || cfg.provider; key = key || cfg.apiKey;
+  base = (base || (provKey==='custom' ? cfg.baseUrl : provider().base) || '').replace(/\/+$/,'');
+  if(!key || !base) return null;
+  if(provKey==='gemini'){
+    const r = await fetch(base.replace(/\/openai\/?$/,'') + '/models?key=' + encodeURIComponent(key));
+    if(!r.ok) throw new Error('Gemini models HTTP '+r.status);
+    const j = await r.json();
+    return cleanModelIds((j.models||[]).map(m=>(m.name||'').replace(/^models\//,'')), 'gemini');
+  }
+  const r = await fetch(base + '/models', {headers:{'Authorization':'Bearer '+key}});
+  if(!r.ok) throw new Error('Models HTTP '+r.status);
+  const j = await r.json();
+  const arr = j.data || j.models || [];
+  return cleanModelIds(arr.map(m=>m.id||m.name||''), provKey);
+}
+async function loadLiveModels(opts={}){
+  const provKey = opts.provider || cfg.provider;
+  const key = opts.key || cfg.apiKey;
+  const base = opts.base;
+  if(!key){ refreshModelSel(); return 0; }
+  if(modelsLoading && !opts.force) return -1;
+  modelsLoading = true;
+  const hint = $('#modelHint');
+  if(hint && opts.fromSettings!==false) hint.innerHTML = '⏳ Loading models available to your key…';
+  try{
+    const ids = await fetchModelsFor(provKey, key, base);
+    if(ids && ids.length){
+      liveModels[provKey] = ids; cfg.liveModels = liveModels; saveCfg();
+      if(provKey===cfg.provider && !ids.includes(cfg.model)){
+        /* keep user's model if it still works later; only switch if clearly gone handled on send error */
+      }
+      refreshModelSel();
+      if(hint) hint.innerHTML = `✅ Loaded <b>${ids.length} models</b> for your key from ${escapeHtml(provider().name)}. Pick any — free ones work best.`;
+      return ids.length;
+    }
+    if(hint) hint.innerHTML = '⚠️ Provider returned no chat models for this key — showing presets. You can still type a model name in older versions; here pick a preset.';
+    return 0;
+  }catch(e){
+    if(hint) hint.innerHTML = `⚠️ Couldn't load live models (${escapeHtml(e.message)}). Showing presets — chat may still work. Tap ⟳ to retry.`;
+    refreshModelSel();
+    return -1;
+  }finally{ modelsLoading = false; }
 }
 function saveCfg(){ localStorage.setItem('novaCfg', JSON.stringify(cfg)); }
 function renderSettings(){
@@ -322,7 +396,8 @@ function renderSettings(){
     `<button data-p="${k}" class="${cfg.provider===k?'sel':''}">${p.name}<small>${p.base||'your own endpoint'}</small></button>`).join('');
   document.querySelectorAll('#presetList button').forEach(b=>b.onclick=()=>{
     cfg.provider=b.dataset.p; cfg.model=PROVIDERS[cfg.provider].model||cfg.model; cfg.baseUrl=PROVIDERS[cfg.provider].base;
-    renderSettings(); refreshModelSel(); $('#modelInput').value=cfg.model; $('#baseUrl').value=cfg.baseUrl; $('#keyHelp').textContent=provider().help;
+    renderSettings(); $('#baseUrl').value=cfg.baseUrl; $('#keyHelp').textContent=provider().help;
+    if(cfg.apiKey) loadLiveModels({force:true});
   });
   $('#apiKey').value=cfg.apiKey; $('#modelInput').value=cfg.model; $('#baseUrl').value=cfg.baseUrl||'';
   $('#keyHelp').textContent=provider().help; refreshModelSel();
@@ -345,6 +420,8 @@ function renderIdeas(){
   document.querySelectorAll('.idea').forEach(b=>b.onclick=()=>{ inputEl.value=b.dataset.q; send(); });
 }
 renderSettings(); applyAvatar(); renderIdeas(); readyStatus();
+/* If a key was saved in a previous visit, load its real models right away */
+if(cfg.apiKey) loadLiveModels({fromSettings:false});
 
 /* ---------- Google sign-in (Supabase Auth) ---------- */
 async function refreshAuth(){
@@ -419,11 +496,36 @@ document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('di
 $('#settingsBtn').onclick=()=>{ renderSettings(); $('#settingsDlg').showModal(); };
 $('#clearBtn').onclick=()=>{ messages=[]; chatEl.querySelectorAll('.row,.toolcard').forEach(e=>e.remove()); $('#welcome').style.display=''; setOrb('idle'); };
 $('#saveBtn').onclick=()=>{
-  cfg.apiKey=$('#apiKey').value.trim(); cfg.model=$('#modelInput').value.trim()||cfg.model; cfg.baseUrl=$('#baseUrl').value.trim();
-  saveCfg(); refreshModelSel(); readyStatus(); $('#settingsDlg').close();
-  addNova(`✅ Saved! Now just type below. Try “Search the web for…” or tap an idea above — I'll browse on my own.`);
+  cfg.apiKey=$('#apiKey').value.trim();
+  const picked = ($('#modelInput').value||'').trim();
+  if(picked) cfg.model=picked;
+  cfg.baseUrl=$('#baseUrl').value.trim();
+  saveCfg(); refreshModelSel(); readyStatus();
+  const hadKey = !!cfg.apiKey;
+  $('#settingsDlg').close();
+  addNova(hadKey ? `✅ Key saved! Loading all models your key can use… check the <b>Model</b> selector under the chat box 👇` : `✅ Saved! Add your free API key in ⚙️ Settings to start.`);
+  if(hadKey) loadLiveModels({force:true, fromSettings:false}).then(n=>{
+    if(n>0) addNova(`🎉 Loaded <b>${n} models</b> for your key. Tap <b>Model</b> below the chat box to switch anytime — no need to reopen Settings.`);
+  });
 };
-$('#wipeBtn').onclick=()=>{ cfg.apiKey=''; saveCfg(); renderSettings(); readyStatus(); };
+$('#refreshModelsBtn').onclick=async()=>{
+  const key=$('#apiKey').value.trim()||cfg.apiKey;
+  if(!key){ $('#modelHint').innerHTML='⚠️ Paste your API key first, then tap Load models.'; return; }
+  cfg.apiKey=key; cfg.baseUrl=$('#baseUrl').value.trim()||cfg.baseUrl; saveCfg();
+  const n = await loadLiveModels({force:true, key, provider:cfg.provider, base:cfg.baseUrl});
+  if(n>0){ const inp=$('#modelInput'); if(inp.tagName==='SELECT' && !inp.value) inp.value=cfg.model; }
+};
+/* Typing/pasting a key loads its models live (debounced) — no Save needed to SEE the list */
+let keyTimer=null;
+$('#apiKey').addEventListener('input', ()=>{
+  clearTimeout(keyTimer);
+  keyTimer=setTimeout(()=>{
+    const key=$('#apiKey').value.trim();
+    if(key && key.length>=8) loadLiveModels({key, provider:cfg.provider, base:$('#baseUrl').value.trim()||undefined});
+  }, 700);
+});
+$('#modelInput').addEventListener('change', e=>{ if(e.target.value){ cfg.model=e.target.value; saveCfg(); refreshModelSel(); readyStatus(); }});
+$('#wipeBtn').onclick=()=>{ cfg.apiKey=''; liveModels={}; cfg.liveModels={}; saveCfg(); renderSettings(); readyStatus(); };
 $('#testBtn').onclick=async()=>{
   const key=$('#apiKey').value.trim(), base=($('#baseUrl').value.trim()||provider().base).replace(/\/+$/,'');
   const out=$('#testResult');
@@ -431,13 +533,13 @@ $('#testBtn').onclick=async()=>{
   out.innerHTML='<div class="hint">Testing…</div>';
   try{
     const r=await fetch(base+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
-      body:JSON.stringify({model:$('#modelInput').value.trim(),messages:[{role:'user',content:'Reply with exactly: OK'}],max_tokens:5})});
+      body:JSON.stringify({model:($('#modelInput').value||cfg.model).trim(),messages:[{role:'user',content:'Reply with exactly: OK'}],max_tokens:5})});
     const j=await r.json();
     out.innerHTML = r.ok ? `<div class="okbox">✅ Key works! Reply: ${escapeHtml(j.choices?.[0]?.message?.content||'')}</div>`
                          : `<div class="warn">❌ ${r.status}: ${escapeHtml(j.error?.message||JSON.stringify(j).slice(0,300))}</div>`;
   }catch(e){ out.innerHTML=`<div class="warn">❌ Network error: ${escapeHtml(e.message)}</div>`; }
 };
-$('#modelSel').onchange=e=>{ cfg.model=e.target.value; saveCfg(); readyStatus(); };
+$('#modelSel').onchange=e=>{ cfg.model=e.target.value; saveCfg(); refreshModelSel(); readyStatus(); };
 
 /* avatar customizer */
 function renderAvatarGrid(){
