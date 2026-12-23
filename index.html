@@ -288,6 +288,7 @@
   </div>
   <div class="toolbar">
     <label>🌐 Auto-browse <input type="checkbox" id="browseToggle" checked></label>
+    <label>🎭 Playwright <input type="checkbox" id="pwToggle"></label>
     <label>✉️ Gmail <input type="checkbox" id="gmailToggle" checked></label>
     <label>Steps <select id="stepsSel"><option>3</option><option selected>5</option><option>8</option></select></label>
   </div>
@@ -353,6 +354,24 @@
       <div class="hint" id="modelHint">Paste your key above and Nova loads <b>every chat model your key can use</b> — the same list appears in the Model bar under the chat box.</div></div>
     <div class="field"><label>…or type a model name yourself</label><input id="modelManual" placeholder="e.g. llama-3.3-70b-versatile"><div class="hint">Useful if the list fails to load. What you type here is what gets used when you tap Save.</div></div>
     <div class="field"><label>Custom base URL (only for Custom provider)</label><input id="baseUrl" placeholder="https://api.openai.com/v1"></div>
+    <div class="field" style="margin-top:18px;border-top:1px solid var(--line);padding-top:16px">
+      <label>🎭 Playwright browser server (real browser + saved logins)</label>
+      <input id="pwUrl" placeholder="https://your-browser-server.example.com" style="margin-bottom:8px">
+      <input id="pwToken" type="password" placeholder="Server token (X-Nova-Token)" style="margin-bottom:8px">
+      <input id="pwProfile" placeholder="Login profile name (e.g. default)">
+      <div class="hint">Runs real Chromium on your free VM (see repo <b>agent/install.sh</b>). <b>Login once, securely:</b> use the panel below — your password goes <b>straight to your browser server</b> to fill the form. It is <b>never sent through chat or the AI</b>, and only the session cookies are saved in this profile for later browsing. <b>Never type your password in the chat box.</b> Turn on 🎭 Playwright under the chat box. Leave URL empty to use built-in fetch browsing.</div>
+      <div id="pwTestResult" style="margin-top:8px"></div>
+      <button class="ghost" id="pwTestBtn" type="button" style="margin-top:8px">🎭 Test Playwright server</button>
+      <div style="margin-top:14px;border:1px solid var(--line);border-radius:14px;padding:12px">
+        <label style="font-weight:700">🔐 Log in once (saved for later browsing)</label>
+        <input id="pwLoginUrl" placeholder="Login page URL — e.g. https://example.com/login" style="margin:8px 0">
+        <input id="pwLoginUser" placeholder="Username / email for that site" autocomplete="off" style="margin-bottom:8px">
+        <input id="pwLoginPass" type="password" placeholder="Password (never shown to the AI, cleared after use)" autocomplete="new-password" style="margin-bottom:8px">
+        <button class="ghost" id="pwLoginBtn" type="button">🔐 Log in once &amp; save session</button>
+        <div class="hint" style="margin-top:6px">Works for normal username/password forms. Sites with CAPTCHA / 2FA / "Sign in with Google" buttons may need a manual step — Nova will tell you what happened; the AI will <b>not</b> ask for your password in chat.</div>
+        <div id="pwLoginResult" style="margin-top:8px"></div>
+      </div>
+    </div>
     <button class="primary" id="saveBtn">Save settings</button>
     <div style="height:8px"></div>
     <div class="row2"><button class="ghost" id="testBtn">Test key</button><button class="ghost" id="wipeBtn">Remove key</button></div>
@@ -624,6 +643,9 @@ function renderSettings(){
     if(cfg.apiKey) loadLiveModels({force:true});
   });
   $('#apiKey').value=cfg.apiKey; const mm=$('#modelManual'); if(mm) mm.value=cfg.model; $('#baseUrl').value=cfg.baseUrl||'';
+  const pwu=$('#pwUrl'); if(pwu) pwu.value=cfg.pwUrl||'';
+  const pwt=$('#pwToken'); if(pwt) pwt.value=cfg.pwToken||'';
+  const pwp=$('#pwProfile'); if(pwp) pwp.value=cfg.pwProfile||'default';
   $('#keyHelp').textContent=provider().help; refreshModelSel();
 }
 function readyStatus(){
@@ -725,6 +747,10 @@ $('#saveBtn').onclick=()=>{
   const manual = ($('#modelManual').value||'').trim();
   if(manual) cfg.model=manual;
   cfg.baseUrl=$('#baseUrl').value.trim();
+  cfg.pwUrl=($('#pwUrl').value||'').trim().replace(/\/+$/,'');
+  cfg.pwToken=($('#pwToken').value||'').trim();
+  cfg.pwProfile=($('#pwProfile').value||'').trim()||'default';
+  if(cfg.pwUrl) $('#pwToggle').checked = true;
   saveCfg(); refreshModelSel(); readyStatus();
   const hadKey = !!cfg.apiKey;
   $('#settingsDlg').close();
@@ -754,6 +780,51 @@ $('#apiKey').addEventListener('input', ()=>{
   }, 700);
 });
 $('#wipeBtn').onclick=()=>{ cfg.apiKey=''; liveModels={}; cfg.liveModels={}; saveCfg(); renderSettings(); readyStatus(); };
+$('#pwTestBtn').onclick=async()=>{
+  const out=$('#pwTestResult');
+  const url=($('#pwUrl').value||'').trim().replace(/\/+$/,''), token=($('#pwToken').value||'').trim();
+  if(!url){ out.innerHTML='<div class="warn">Paste your Playwright server URL first.</div>'; return; }
+  out.innerHTML='<div class="hint">Testing…</div>';
+  try{
+    const r=await fetch(url+'/health');
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok || !j.ok) throw new Error('Server not responding correctly');
+    const r2=await fetch(url+'/profiles',{headers:{'X-Nova-Token':token}});
+    const j2=await r2.json().catch(()=>({}));
+    const n=(j2.profiles||[]).length;
+    out.innerHTML=`<div class="okbox">✅ Playwright server is alive! ${n} saved login profile(s). Tap Save, turn on 🎭 Playwright, and ask Nova to open a site — logins persist in profile “${escapeHtml($('#pwProfile').value||'default')}”.</div>`;
+  }catch(e){ out.innerHTML=`<div class="warn">❌ Couldn't reach server: ${escapeHtml(e.message)}<br>Check the URL is HTTPS and reachable, port 8765 is open, and the service is running (agent/install.sh).</div>`; }
+};
+/* 🔐 Log in once: password goes straight to YOUR browser server's /login
+   endpoint, which fills the form itself. It is never sent to the AI/chat,
+   never stored in Nova, and the field is cleared immediately after. */
+$('#pwLoginBtn').onclick=async()=>{
+  const out=$('#pwLoginResult');
+  const url=($('#pwUrl').value||'').trim().replace(/\/+$/,''), token=($('#pwToken').value||'').trim();
+  const lurl=($('#pwLoginUrl').value||'').trim(), user=($('#pwLoginUser').value||'').trim();
+  const passEl=$('#pwLoginPass'), pass=passEl.value||'';
+  const profile=($('#pwProfile').value||'').trim()||'default';
+  const finish=(html)=>{ out.innerHTML=html; passEl.value=''; $('#pwLoginUser').value=''; };
+  if(!url){ finish('<div class="warn">Paste your Playwright server URL above first (and tap Save).</div>'); return; }
+  if(!lurl){ finish('<div class="warn">Paste the site\'s login page URL first.</div>'); return; }
+  out.innerHTML='<div class="hint">Opening the login page in your browser profile and signing in…</div>';
+  try{
+    const r=await fetch(url+'/login',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Nova-Token':token},
+      body:JSON.stringify({url:lurl, username:user, password:pass, profile})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok || j.ok===false) throw new Error(j.error||('HTTP '+r.status));
+    const L=j.login||{};
+    const parts=[];
+    parts.push(L.usernameFilled?'✅ username filled':'⚠️ username field not found');
+    parts.push(L.passwordFilled?'✅ password filled':'⚠️ password field not found');
+    parts.push(L.submitted?'✅ sign-in submitted':'⚠️ submit button not found — page left open for inspection');
+    const title=escapeHtml(j.title||j.url||'');
+    finish(`<div class="okbox">🔐 Login attempt done on “${title}” (${escapeHtml(j.url||'')}).<br>${parts.join('<br>')}<br>Session cookies are now saved in profile “${escapeHtml(profile)}” and will be reused for later browsing. Tap <b>Save settings</b>, turn on 🎭 Playwright, then just ask Nova to use that site — no password needed again.<br><span style="color:var(--muted)">Page preview: ${escapeHtml((j.text||'').slice(0,220))}…</span></div>`);
+  }catch(e){
+    finish(`<div class="warn">❌ Couldn't log in: ${escapeHtml(e.message)}<br>Check the server URL/token, that the Playwright toggle is on after Save, and that the login URL is correct. Your password was cleared and was never sent to the AI.</div>`);
+  }
+};
 $('#testBtn').onclick=async()=>{
   const key=$('#apiKey').value.trim(), base=($('#baseUrl').value.trim()||provider().base).replace(/\/+$/,'');
   const out=$('#testResult');
@@ -910,6 +981,40 @@ async function searchWeb(query){
   return {query, results:results.slice(0,8)};
 }
 
+/* ---------- Playwright browser server (real Chromium, saved logins) ---------- */
+function pwConfigured(){ return !!(cfg.pwUrl && $('#pwToggle') && $('#pwToggle').checked); }
+async function pwCall(path, body){
+  const base = (cfg.pwUrl||'').replace(/\/+$/,'');
+  if(!base) throw new Error('No Playwright server URL set. Settings → 🎭 Playwright browser server.');
+  const r = await fetch(base+path, {method:'POST',
+    headers:{'Content-Type':'application/json','X-Nova-Token':cfg.pwToken||''},
+    body:JSON.stringify(body||{})});
+  const j = await r.json().catch(()=>({}));
+  if(!r.ok || j.ok===false) throw new Error(j.error||('Playwright server HTTP '+r.status));
+  return j;
+}
+async function pwBrowse(url){
+  setOrb('browsing','Opening in real browser… 🎭');
+  addTool('🎭 Playwright: opening page…', url, url);
+  const j = await pwCall('/browse', {url, profile:cfg.pwProfile||'default'});
+  addTool(`✅ ${j.title||url}`, `via Playwright · profile “${escapeHtml(cfg.pwProfile||'default')}” (logins saved)`, j.url||url);
+  return {url:j.url, title:j.title, text:(j.text||'').slice(0,12000), links:j.links||[], via:'playwright'};
+}
+async function pwAct(action, args){
+  setOrb('browsing',`🎭 ${action}…`);
+  addTool(`🎭 Playwright: ${action}`, JSON.stringify(args||{}).slice(0,120));
+  const j = await pwCall('/act', {action, args:args||{}, profile:cfg.pwProfile||'default'});
+  return {url:j.url, title:j.title, text:(j.text||'').slice(0,12000), links:j.links||[], via:'playwright'};
+}
+async function pwGoal(goal){
+  setOrb('browsing','🎭 Real browser working on it…');
+  addTool('🎭 Playwright autonomous run…', goal);
+  const j = await pwCall('/goal', {goal, steps:parseInt($('#stepsSel').value||'15',10)||15,
+    profile:cfg.pwProfile||'default', apiKey:cfg.apiKey, model:cfg.model, baseUrl:baseUrl()});
+  addTool('🎭 Playwright finished', j.url||'', j.url||undefined);
+  return {summary:j.summary||'', history:j.history||[], url:j.url, title:j.title, via:'playwright'};
+}
+
 /* ---------- AI brain with tools (web + Google) ---------- */
 const TOOLS = [
   {type:'function',function:{name:'search_web',description:'Search the web for current information. Use for news, prices, recent events, anything you may not know.',
@@ -924,15 +1029,22 @@ const TOOLS = [
     parameters:{type:'object',properties:{id:{type:'string'}},required:['id']}}},
   {type:'function',function:{name:'list_calendar_events',description:'List upcoming events from the signed-in user\'s Google Calendar. Requires Google sign-in.',
     parameters:{type:'object',properties:{},required:[]}}},
+  {type:'function',function:{name:'playwright_browse',description:'Open a URL in a REAL Chromium browser (JavaScript rendered) using the saved login profile. Use when pages need JS, clicking, or when the user is logged in on a site. Returns page text and links.',
+    parameters:{type:'object',properties:{url:{type:'string'}},required:['url']}}},
+  {type:'function',function:{name:'playwright_act',description:'Perform ONE browser action in the real Chromium session: goto, click_text, click, hold, type, fill, key, scroll, back, wait. The session (and any login) persists between calls.',
+    parameters:{type:'object',properties:{action:{type:'string'},args:{type:'object'}},required:['action','args']}}},
+  {type:'function',function:{name:'playwright_goal',description:'Give the real browser an autonomous multi-step goal (open site, click, type, scroll, hold, read results). Best for tasks needing several steps or a logged-in session.',
+    parameters:{type:'object',properties:{goal:{type:'string'}},required:['goal']}}},
 ];
 const SYSTEM = `You are Nova, a warm AI companion (like Muse by Meta) running on the user's phone, with internet browsing and — when connected — the user's Gmail/Calendar tools.
 Rules:
 - For current/external info you MUST use search_web first, then browse_url on the best result(s). Never invent facts, URLs, prices or dates. Cite sources.
+- If the 🎭 Playwright tools are available, prefer playwright_browse / playwright_goal for JS-heavy pages, clicking, typing, or anything needing the user's saved login session. Logins persist in the browser profile — after the user logs in once, later visits are already signed in. NEVER type into password fields, and NEVER ask the user for a password, OTP, or token in chat. If a site needs a login and isn't signed in, tell the user to use ⚙️ Settings → 🎭 Playwright → 🔐 "Log in once" (password goes straight to their browser server, never through you), then ask again.
 - For email/calendar questions use the Google tools. If a Google tool says not signed in, kindly tell the user to tap 👤 Account → Continue with Google. Never ask for passwords or tokens.
 - Be concise, friendly, human. Simple formatting.`;
 async function callAI(msgs, useTools){
   const body={model:cfg.model, messages:msgs, temperature:0.7};
-  if(useTools && ($('#browseToggle').checked || $('#gmailToggle').checked)) body.tools=TOOLS;
+  if(useTools && ($('#browseToggle').checked || $('#gmailToggle').checked || pwConfigured())) body.tools=TOOLS;
   const r=await fetch(baseUrl()+'/chat/completions',{method:'POST',
     headers:{'Content-Type':'application/json','Authorization':'Bearer '+cfg.apiKey}, body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
@@ -942,6 +1054,9 @@ async function callAI(msgs, useTools){
 async function runTool(name, args){
   if(name==='search_web') return await searchWeb(args.query||'');
   if(name==='browse_url') return await browseUrl(args.url||'');
+  if(name==='playwright_browse') return await pwBrowse(args.url||'');
+  if(name==='playwright_act') return await pwAct(args.action||'', args.args||{});
+  if(name==='playwright_goal') return await pwGoal(args.goal||'');
   if(name==='list_emails'){ setOrb('thinking','Checking your inbox… ✉️'); addTool('✉️ Checking your Gmail…'); return await callGoogle('list_emails',{maxResults:args.maxResults||10}); }
   if(name==='search_emails'){ setOrb('thinking','Searching your mail… ✉️'); addTool('✉️ Searching your mail…', args.query||''); return await callGoogle('search_emails',{query:args.query||'', maxResults:10}); }
   if(name==='read_email'){ setOrb('thinking','Reading that email… ✉️'); addTool('✉️ Reading email…'); return await callGoogle('read_email',{id:args.id||''}); }
@@ -966,7 +1081,7 @@ async function send(){
       try{ msg=await callAI(msgs,useTools); }
       catch(e){ if(useTools){ useTools=false; addTool('⚠️ This model has no tool-calling — switching to plain chat.'); msg=await callAI(msgs,false); } else throw e; }
       const calls=msg.tool_calls||[];
-      const anyToolOn = $('#browseToggle').checked || $('#gmailToggle').checked;
+      const anyToolOn = $('#browseToggle').checked || $('#gmailToggle').checked || pwConfigured();
       if(calls.length && anyToolOn){
         msgs.push(msg);
         for(const c of calls){

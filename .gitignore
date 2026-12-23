@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+# Playwright server: saved logins (cookies) + secrets — NEVER commit
+agent/profiles/
+agent/.env
+agent/.venv/

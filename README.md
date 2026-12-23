@@ -113,6 +113,51 @@ GitHub gives ~2,000 free Action minutes/month on public repos — plenty.
 | **Google Colab** | ~12 GB (temporary) | Quick tests only; sessions expire |
 | **Termux on your Android** | your device's RAM | Works but slow; the phone must stay on |
 
+### 🎭 Level 3b — Playwright server inside Nova (real browser + saved logins)
+
+`agent/server.py` is a small server that gives the Nova chat itself a real
+Chromium browser: JS-rendered pages, clicks, holds, typing — and
+**persistent login profiles**. Log into a site **once**, and that session
+(cookies) is saved on the server and reused for every later browse.
+
+**Setup on a free VM (Oracle Cloud Always Free recommended):**
+
+```bash
+git clone https://github.com/mayankgit9/nova-chatbot.git ~/nova
+cd ~/nova/agent && bash install.sh   # asks for a secret token, installs everything, runs as a service
+```
+
+Then open port 8765 in the VM firewall/security list and put HTTPS in front
+(Caddy reverse proxy with a free domain, or a Cloudflare/ngrok tunnel).
+In Nova: **⚙️ Settings → 🎭 Playwright browser server** → paste URL + token
+→ **🎭 Test Playwright server** → Save. Turn on the **🎭 Playwright** toggle
+under the chat box.
+
+**🔐 Logging in once (secure — never via chat):**
+
+1. In Nova Settings → 🎭 Playwright, fill **Login page URL** + **username/email**
+   + **password** in the 🔐 panel and tap **Log in once & save session**.
+2. Your password is sent **straight to your own browser server's `/login`
+   endpoint**, which fills the form itself. It is **never sent to the AI**,
+   never stored by Nova, and the field clears immediately after. Only the
+   resulting session cookies are saved — in `agent/profiles/<profile>/` on
+   your VM (git-ignored, treat like passwords).
+3. After that, just ask Nova things like *"Use the real browser to check my
+   orders on …"* — it opens already signed in. Use a different **profile
+   name** for different accounts/sites.
+
+> ⚠️ **Never type a password into the chat box.** Nova's instructions forbid
+> the AI from asking for or typing passwords. Normal username/password forms
+> work best; sites with CAPTCHA, 2FA, or "Sign in with Google" buttons may
+> still block automated sign-in — Nova will report what happened.
+> The server is headless, so there is no visual "type it yourself" window;
+> `/login` is the safe handoff. (A future upgrade could add a remote-view
+> handoff for CAPTCHA/2FA sites.)
+
+Security: the token protects the server — anyone with URL+token can browse
+as your saved logins. Keep it secret, always use HTTPS, and delete profiles
+you no longer need (they live in `agent/profiles/` on the VM, git-ignored).
+
 ---
 
 ## 📁 Files in this kit
