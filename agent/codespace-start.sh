@@ -20,9 +20,13 @@ export SUPABASE_URL="${SUPABASE_URL:-https://kwavmbowgvgphaccrqlc.supabase.co}"
 if [ -z "${NOVA_BROWSER_TOKEN:-}" ]; then
   echo "⚠️  NOVA_BROWSER_TOKEN is not set — anyone who finds the URL could use your server."
   echo "   Create it: github.com -> Settings -> Codespaces -> New secret: NOVA_BROWSER_TOKEN"
-  read -rsp "Or type a token now (Enter for none): " NOVA_BROWSER_TOKEN || true
-  echo
-  export NOVA_BROWSER_TOKEN
+  if [ -t 0 ]; then
+    read -rsp "Or type a token now (Enter for none): " NOVA_BROWSER_TOKEN || true
+    echo
+    export NOVA_BROWSER_TOKEN
+  else
+    echo "   (non-interactive auto-start: continuing without token — set the secret!) "
+  fi
 fi
 if [ -z "${SUPABASE_SERVICE_KEY:-}" ]; then
   echo "ℹ️  SUPABASE_SERVICE_KEY not set — logins will only live on this Codespace's disk."

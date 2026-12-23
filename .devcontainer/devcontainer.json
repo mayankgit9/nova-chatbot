@@ -16,6 +16,7 @@
     }
   },
   "postCreateCommand": "bash agent/codespace-setup.sh",
+  "postStartCommand": "nohup bash agent/codespace-start.sh > /tmp/nova-browser.log 2>&1 & echo Nova Playwright server auto-started - see PORTS tab for the 8765 URL",
   "customizations": {
     "vscode": {
       "extensions": ["ms-python.python"]
