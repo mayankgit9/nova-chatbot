@@ -359,7 +359,7 @@
       <input id="pwUrl" placeholder="https://your-browser-server.example.com" style="margin-bottom:8px">
       <input id="pwToken" type="password" placeholder="Server token (X-Nova-Token)" style="margin-bottom:8px">
       <input id="pwProfile" placeholder="Login profile name (e.g. default)">
-      <div class="hint">Runs real Chromium on your free VM (see repo <b>agent/install.sh</b>). <b>Login once, securely:</b> use the panel below — your password goes <b>straight to your browser server</b> to fill the form. It is <b>never sent through chat or the AI</b>, and only the session cookies are saved in this profile for later browsing. <b>Never type your password in the chat box.</b> Turn on 🎭 Playwright under the chat box. Leave URL empty to use built-in fetch browsing.</div>
+      <div class="hint">Runs real Chromium on <b>GitHub Codespaces (free, in this repo)</b> — open the repo in Codespaces, run <b>agent/codespace-start.sh</b>, copy the Public HTTPS URL for port 8765 here. No Oracle/VM needed. <b>Login once, securely:</b> use the panel below — your password goes <b>straight to your browser server</b> to fill the form. It is <b>never sent through chat or the AI</b>. Session cookies are saved in this profile <b>and backed up to your private Supabase vault</b>, so logins survive Codespace restarts. <b>Never type your password in the chat box.</b> Turn on 🎭 Playwright under the chat box. Leave URL empty to use built-in fetch browsing.</div>
       <div id="pwTestResult" style="margin-top:8px"></div>
       <button class="ghost" id="pwTestBtn" type="button" style="margin-top:8px">🎭 Test Playwright server</button>
       <div style="margin-top:14px;border:1px solid var(--line);border-radius:14px;padding:12px">

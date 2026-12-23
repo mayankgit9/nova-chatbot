@@ -3,12 +3,26 @@
 Nova Browser Server — real Playwright browsing for the Nova chatbot.
 
 Why this exists: GitHub Pages is static files (no RAM, no browser) and
-Supabase Edge Functions can't run Chromium. This small server runs on a
-free VM (Oracle Cloud Always Free recommended) and gives Nova:
+Supabase Edge Functions can't run Chromium. This small server gives Nova:
   - JS-rendered page reading (unlike the fetch proxy)
   - click / hold / type / scroll actions
   - PERSISTENT LOGIN: log into a site once, the session (cookies) is saved
     in a profile folder on disk and reused for every later browse.
+
+Where it runs (pick one — all free, no Oracle needed):
+  1. GitHub Codespaces (recommended): open this repo in Codespaces, run
+     `bash agent/codespace-start.sh`, copy the forwarded HTTPS URL (port
+     8765, visibility Public) into Nova Settings. 60 free hrs/month.
+  2. Any Linux VM / tablet (Termux): `bash agent/install.sh`.
+  3. Google Colab + Cloudflare Tunnel (see README).
+
+Login vault (Supabase Storage): when SUPABASE_URL + SUPABASE_SERVICE_KEY
+are set, each profile's cookies + localStorage are backed up to the
+private `nova-profiles` bucket after every browse/act/login, and restored
+automatically when a fresh Codespace/VM starts. That way saved logins
+survive Codespace stops, restarts and new machines. The service key
+bypasses RLS — keep it ONLY in the server's env / Codespaces secrets,
+never in Nova (the browser) or git.
 
 API (JSON):
   GET  /health                                   -> {ok:true}
@@ -35,9 +49,9 @@ Run:
   NOVA_BROWSER_TOKEN=your-secret python3 server.py   # listens on 0.0.0.0:8765
 
 Security: this server can open any URL and act on pages. Keep the token
-secret, use HTTPS (put it behind Caddy/nginx or a tunnel), and never share
-the URL+token. Profiles store login cookies — treat the profiles/ folder
-like passwords.
+secret, use HTTPS (Codespaces forwarding / Caddy / a tunnel), and never
+share the URL+token. Profiles store login cookies — treat the profiles/
+folder and the Supabase vault bucket like passwords.
 """
 
 import json
@@ -46,6 +60,8 @@ import queue
 import re
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,6 +70,11 @@ from playwright.sync_api import sync_playwright
 
 PORT = int(os.environ.get("NOVA_BROWSER_PORT", "8765"))
 TOKEN = os.environ.get("NOVA_BROWSER_TOKEN", "")
+# --- Supabase login vault (optional but recommended for Codespaces) ---
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "") or os.environ.get("SUPABASE_KEY", "")
+VAULT_BUCKET = os.environ.get("NOVA_VAULT_BUCKET", "nova-profiles")
+VAULT_ENABLED = bool(SUPABASE_URL and SUPABASE_KEY)
 BASE_DIR = Path(__file__).resolve().parent
 PROFILES_DIR = BASE_DIR / "profiles"
 PROFILES_DIR.mkdir(exist_ok=True)
@@ -119,9 +140,137 @@ def profile_dir(name: str) -> Path:
     return d
 
 
+# ----------------------------------------------------------------------
+# Supabase vault: backup/restore a profile's cookies + localStorage as
+# one small JSON file per profile in the private `nova-profiles` bucket.
+# Uses the Storage REST API directly (no extra SDK needed):
+#   upload: POST   {SUPABASE_URL}/storage/v1/object/{bucket}/{profile}.json
+#   download: GET  {SUPABASE_URL}/storage/v1/object/{bucket}/{profile}.json
+# with headers apikey + Authorization: Bearer <service_role key>.
+# ----------------------------------------------------------------------
+def _vault_path(profile: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", (profile or "default").strip())[:64] or "default"
+    return f"{VAULT_BUCKET}/{safe}.json"
+
+
+def vault_push(profile: str, payload: dict) -> bool:
+    if not VAULT_ENABLED:
+        return False
+    try:
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            f"{SUPABASE_URL}/storage/v1/object/{_vault_path(profile)}",
+            data=data, method="POST",
+            headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
+                     "Content-Type": "application/json", "x-upsert": "true"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return 200 <= r.status < 300
+    except Exception as e:  # noqa: BLE001 - vault must never break browsing
+        print(f"[vault] push {profile} failed: {e}", flush=True)
+        return False
+
+
+def vault_pull(profile: str):
+    if not VAULT_ENABLED:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"{SUPABASE_URL}/storage/v1/object/{_vault_path(profile)}",
+            headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode())
+    except Exception:
+        return None  # no backup yet (404) or offline — start fresh
+
+
+def vault_delete(profile: str) -> bool:
+    if not VAULT_ENABLED:
+        return False
+    try:
+        body = json.dumps({"prefixes": [_vault_path(profile)]}).encode()
+        req = urllib.request.Request(
+            f"{SUPABASE_URL}/storage/v1/object/{VAULT_BUCKET}",
+            data=body, method="DELETE",
+            headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
+                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return 200 <= r.status < 300
+    except Exception as e:  # noqa: BLE001
+        print(f"[vault] delete {profile} failed: {e}", flush=True)
+        return False
+
+
+def sync_profile_to_vault(page, profile: str):
+    """Export cookies + localStorage for this profile and back them up.
+    MUST run inside the browser worker thread (uses the live page)."""
+    if not VAULT_ENABLED:
+        return
+    try:
+        ctx = _state["contexts"].get(profile)
+        cookies = ctx.cookies() if ctx else []
+        origins = {}
+        try:
+            origins = page.evaluate("""() => {
+                const out = {};
+                try { out[location.origin] = {...localStorage}; } catch(e) {}
+                return out;
+            }""")
+        except Exception:
+            origins = {}
+        vault_push(profile, {"profile": profile, "cookies": cookies,
+                             "origins": origins,
+                             "updated": datetime.now(timezone.utc).isoformat()})
+    except Exception as e:  # noqa: BLE001
+        print(f"[vault] sync {profile} failed: {e}", flush=True)
+
+
+def restore_profile_from_vault(page, profile: str):
+    """Import cookies + localStorage from the vault into a fresh profile.
+    MUST run inside the browser worker thread."""
+    if not VAULT_ENABLED:
+        return
+    saved = vault_pull(profile)
+    if not saved:
+        return
+    try:
+        ctx = _state["contexts"].get(profile)
+        cookies = saved.get("cookies") or []
+        if ctx and cookies:
+            # Playwright wants sameSite in a specific casing; drop bad ones.
+            clean = []
+            for c in cookies:
+                if not c.get("name") or not c.get("domain"):
+                    continue
+                cc = {k: c[k] for k in ("name", "value", "domain", "path",
+                                        "expires", "httpOnly", "secure") if k in c}
+                ss = str(c.get("sameSite", "")).lower()
+                if ss in ("strict", "lax", "none"):
+                    cc["sameSite"] = ss.capitalize() if ss != "none" else "None"
+                clean.append(cc)
+            if clean:
+                ctx.add_cookies(clean)
+        for origin, store in (saved.get("origins") or {}).items():
+            if not store:
+                continue
+            try:
+                page.goto(origin if origin.startswith("http") else "about:blank",
+                          wait_until="domcontentloaded", timeout=15000)
+                page.evaluate("""(store) => {
+                    try { for (const k in store) localStorage.setItem(k, store[k]); } catch(e) {}
+                }""", store)
+            except Exception:
+                continue
+        print(f"[vault] restored profile '{profile}' "
+              f"({len(cookies)} cookies)", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[vault] restore {profile} failed: {e}", flush=True)
+
+
 def get_page(profile: str):
     """Return (page, ctx) for a persistent profile — this is what makes
-    'login once' work: Chromium keeps cookies/localStorage on disk."""
+    'login once' work: Chromium keeps cookies/localStorage on disk, and
+    (when the vault is on) a fresh profile first restores its saved
+    session from Supabase Storage."""
     pw = _state["pw"]
     if profile not in _state["pages"]:
         ctx = pw.chromium.launch_persistent_context(
@@ -135,6 +284,7 @@ def get_page(profile: str):
         page.goto("about:blank")
         _state["contexts"][profile] = ctx
         _state["pages"][profile] = page
+        restore_profile_from_vault(page, profile)
     return _state["pages"][profile]
 
 
@@ -222,7 +372,9 @@ def _guard():
 
 @app.get("/health")
 def health():
-    return jsonify({"ok": True, "service": "nova-browser", "profiles": len(_state["pages"])})
+    return jsonify({"ok": True, "service": "nova-browser",
+                    "profiles": len(_state["pages"]),
+                    "vault": VAULT_ENABLED})
 
 
 @app.post("/browse")
@@ -232,7 +384,9 @@ def browse():
     def job():
         page = get_page(profile)
         do_action(page, "goto", {"url": body.get("url", "")})
-        return page_snapshot(page)
+        snap = page_snapshot(page)
+        sync_profile_to_vault(page, profile)
+        return snap
     try:
         snap = run_in_browser(job)
     except Exception as e:
@@ -248,7 +402,9 @@ def act():
     def job():
         page = get_page(profile)
         do_action(page, body.get("action", ""), body.get("args", {}))
-        return page_snapshot(page)
+        snap = page_snapshot(page)
+        sync_profile_to_vault(page, profile)
+        return snap
     try:
         snap = run_in_browser(job)
     except Exception as e:
@@ -326,6 +482,7 @@ def login():
         snap = page_snapshot(page)
         snap["login"] = {"usernameFilled": filled_user,
                          "passwordFilled": filled_pass, "submitted": submitted}
+        sync_profile_to_vault(page, profile)
         return snap
 
     try:
@@ -344,7 +501,7 @@ def profiles():
             continue
         mtime = datetime.fromtimestamp(d.stat().st_mtime, timezone.utc).isoformat()
         out.append({"name": d.name, "updated": mtime})
-    return jsonify({"ok": True, "profiles": out})
+    return jsonify({"ok": True, "profiles": out, "vault": VAULT_ENABLED})
 
 
 @app.post("/profiles")
@@ -363,6 +520,7 @@ def profiles_manage():
             except Exception: pass
         import shutil
         shutil.rmtree(PROFILES_DIR / name, ignore_errors=True)
+        vault_delete(name)
         return jsonify({"ok": True, "deleted": name})
     return jsonify({"ok": False, "error": "Unknown action"}), 400
 
@@ -455,8 +613,9 @@ def goal():
 def main():
     threading.Thread(target=_browser_worker, daemon=True).start()
     time.sleep(1.5)  # let the browser thread come up
-    print(f"Nova Browser Server on 0.0.0.0:{PORT} (token {'on' if TOKEN else 'OFF — set NOVA_BROWSER_TOKEN!'}")
+    print(f"Nova Browser Server on 0.0.0.0:{PORT} (token {'on' if TOKEN else 'OFF — set NOVA_BROWSER_TOKEN!'})")
     print(f"Profiles dir: {PROFILES_DIR}")
+    print(f"Supabase vault: {'ON (bucket '+VAULT_BUCKET+')' if VAULT_ENABLED else 'OFF — set SUPABASE_URL + SUPABASE_SERVICE_KEY to persist logins across restarts'}")
     app.run(host="0.0.0.0", port=PORT, threaded=True)
 
 

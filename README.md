@@ -113,25 +113,51 @@ GitHub gives ~2,000 free Action minutes/month on public repos — plenty.
 | **Google Colab** | ~12 GB (temporary) | Quick tests only; sessions expire |
 | **Termux on your Android** | your device's RAM | Works but slow; the phone must stay on |
 
-### 🎭 Level 3b — Playwright server inside Nova (real browser + saved logins)
+### 🎭 Level 3b — Playwright server inside Nova (real browser + saved logins, on GitHub)
 
 `agent/server.py` is a small server that gives the Nova chat itself a real
 Chromium browser: JS-rendered pages, clicks, holds, typing — and
 **persistent login profiles**. Log into a site **once**, and that session
-(cookies) is saved on the server and reused for every later browse.
+(cookies + localStorage) is saved on the server **and backed up to your
+private Supabase Storage vault**, so it survives restarts and is reused for
+every later browse.
 
-**Setup on a free VM (Oracle Cloud Always Free recommended):**
+**Setup on GitHub Codespaces (free — no Oracle, no VM, no card):**
 
-```bash
-git clone https://github.com/mayankgit9/nova-chatbot.git ~/nova
-cd ~/nova/agent && bash install.sh   # asks for a secret token, installs everything, runs as a service
-```
+You already have GitHub. Codespaces gives you a real cloud computer in the
+browser (2-core, ~8 GB RAM) with **60 free hours/month** — plenty to run
+Chromium while you use Nova.
 
-Then open port 8765 in the VM firewall/security list and put HTTPS in front
-(Caddy reverse proxy with a free domain, or a Cloudflare/ngrok tunnel).
-In Nova: **⚙️ Settings → 🎭 Playwright browser server** → paste URL + token
-→ **🎭 Test Playwright server** → Save. Turn on the **🎭 Playwright** toggle
-under the chat box.
+1. **Add two Codespaces secrets** (github.com → your profile Settings →
+   **Codespaces** → Secrets → New secret):
+   - `NOVA_BROWSER_TOKEN` — invent any secret string (you'll paste the same
+     value into Nova Settings)
+   - `SUPABASE_SERVICE_KEY` — Supabase Dashboard → your project →
+     Project Settings → API → **service_role** key. This unlocks the login
+     vault. ⚠️ It bypasses database security — it lives ONLY in Codespaces
+     secrets, never in Nova or git.
+2. **Open this repo in Codespaces:** on the repo page tap **Code → Codespaces
+   → Create codespace**. The `.devcontainer` auto-installs Python,
+   Playwright + Chromium on first start (~3–5 min).
+3. **Start the server:** in the Codespaces terminal run
+   `bash agent/codespace-start.sh`
+4. **Copy the URL:** open the **PORTS** tab (bottom panel), find port
+   **8765**, set Visibility to **Public**, copy its **https** URL.
+5. **In Nova:** **⚙️ Settings → 🎭 Playwright browser server** → paste URL +
+   token → **🎭 Test Playwright server** → Save. Turn on the **🎭 Playwright**
+   toggle under the chat box.
+
+Keep the Codespace running while browsing with Nova. It auto-stops after
+idle time (raise it in Settings → Codespaces if you like) — when it stops,
+your hours stop too. On the next start, tap **Resume**, re-run the start
+script, and paste the (possibly new) URL into Nova again. Your logins come
+back automatically from the Supabase vault.
+
+> Alternatives that also work with the same `agent/server.py`:
+> any Linux VM via `bash agent/install.sh`, your Android tablet via Termux +
+> a Cloudflare Tunnel, or Google Colab + tunnel. The Supabase vault works
+> with all of them — set `SUPABASE_URL` + `SUPABASE_SERVICE_KEY` in the
+> server's environment.
 
 **🔐 Logging in once (secure — never via chat):**
 
@@ -140,8 +166,9 @@ under the chat box.
 2. Your password is sent **straight to your own browser server's `/login`
    endpoint**, which fills the form itself. It is **never sent to the AI**,
    never stored by Nova, and the field clears immediately after. Only the
-   resulting session cookies are saved — in `agent/profiles/<profile>/` on
-   your VM (git-ignored, treat like passwords).
+   resulting session cookies are saved — in the server profile folder
+   (`agent/profiles/<profile>/`, git-ignored) **and** backed up to your
+   private Supabase bucket `nova-profiles` (treat both like passwords).
 3. After that, just ask Nova things like *"Use the real browser to check my
    orders on …"* — it opens already signed in. Use a different **profile
    name** for different accounts/sites.
@@ -155,8 +182,9 @@ under the chat box.
 > handoff for CAPTCHA/2FA sites.)
 
 Security: the token protects the server — anyone with URL+token can browse
-as your saved logins. Keep it secret, always use HTTPS, and delete profiles
-you no longer need (they live in `agent/profiles/` on the VM, git-ignored).
+as your saved logins. Keep it secret, always use HTTPS (Codespaces
+forwarding is HTTPS), and delete profiles you no longer need — deleting in
+Nova removes both the local profile and its Supabase vault backup.
 
 ---
 
@@ -164,9 +192,12 @@ you no longer need (they live in `agent/profiles/` on the VM, git-ignored).
 
 | File | What it is |
 |---|---|
-| `index.html` | The chatbot (Level 1). Open it / host it on GitHub Pages. Works offline-ish as a single file too. |
+| `index.html` | The chatbot (Level 1). Open it / host it on GitHub Pages. Works offline-ish for single file too. |
 | `worker.js` | Cloudflare Worker browsing backend (Level 2). Free 100k req/day. |
 | `agent/agent.py` | Real Chromium click/hold/type agent (Level 3) for VMs. |
+| `agent/server.py` | Playwright browser server for Nova (Level 3b) — browse/act/goal/login + Supabase vault sync. |
+| `agent/codespace-start.sh` | One-tap start for the Playwright server inside GitHub Codespaces. |
+| `.devcontainer/devcontainer.json` | Codespaces config: auto-installs everything, forwards port 8765 as public HTTPS. |
 | `.github/workflows/agent-run.yml` | Run the Level-3 agent from the Actions tab, phone-friendly. |
 | `.github/workflows/pages.yml` | Auto-deploy the chatbot to GitHub Pages (alternative to Step 2.4). |
 
