@@ -1,7 +1,9 @@
 name: Deploy chatbot to GitHub Pages
 
 # Alternative to "Deploy from branch": this publishes the repo root automatically.
-# Enable once: Repo -> Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+# enablement:true makes configure-pages create the Pages site automatically
+# (the connector token cannot call the Pages API directly, but the workflow's
+# own GITHUB_TOKEN with pages:write can). No manual Settings step needed.
 
 on:
   push:
@@ -26,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: "."
